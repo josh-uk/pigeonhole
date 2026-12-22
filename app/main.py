@@ -23,7 +23,8 @@ from apscheduler.triggers.cron import CronTrigger
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel
@@ -1056,23 +1057,26 @@ user asks for it.
 - The user can turn some actions off in Pigeonhole's Settings. If a tool says an action is turned off, tell the \
 user instead of retrying."""
 
-mcp_server = FastMCP(
-    "Pigeonhole", instructions=MCP_INSTRUCTIONS, stateless_http=True, json_response=True,
+mcp_server = MCPServer("Pigeonhole", instructions=MCP_INSTRUCTIONS, version=VERSION)
+# creates mcp_server.session_manager; requests reach it via McpEndpoint
+mcp_server.streamable_http_app(
+    stateless_http=True, json_response=True,
     # requests are authenticated by a bearer token, so Host/Origin pinning (meant for unauthenticated
     # localhost servers) is not needed, and it would reject LAN addresses and reverse proxies
     transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
 )
-mcp_server.streamable_http_app()  # creates mcp_server.session_manager; requests reach it via McpEndpoint
-READ_ONLY = ToolAnnotations(readOnlyHint=True)
+READ_ONLY = ToolAnnotations(read_only_hint=True)
 
 
 def mcp_allowed(perm: str) -> bool:
     return get_setting(f"mcp_allow_{perm}", MCP_PERMISSIONS[perm]) == "1"
 
 
+# Tools report problems with ToolError: its text reaches the client, while any other exception is
+# treated as a crash and only shows up as a generic error.
 def mcp_require(perm: str, what: str):
     if not mcp_allowed(perm):
-        raise ValueError(f"{what} from an AI client is turned off in Pigeonhole's Settings.")
+        raise ToolError(f"{what} from an AI client is turned off in Pigeonhole's Settings.")
 
 
 async def api_call(coro):
@@ -1080,13 +1084,13 @@ async def api_call(coro):
     try:
         return await coro
     except HTTPException as e:
-        raise ValueError(e.detail) from None
+        raise ToolError(e.detail) from None
 
 
 def script_row(sid: int):
     row = db.execute("SELECT * FROM scripts WHERE id=?", (sid,)).fetchone()
     if not row:
-        raise ValueError(f"there is no script with id {sid}")
+        raise ToolError(f"there is no script with id {sid}")
     return row
 
 
@@ -1126,7 +1130,7 @@ def run_output(rid: int, tail: int) -> str:
 def run_info(rid: int, output: bool = False, tail: int = 12000) -> dict:
     r = db.execute("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()
     if not r:
-        raise ValueError(f"there is no run with id {rid}")
+        raise ToolError(f"there is no run with id {rid}")
     d = {"run_id": r["id"], "script_id": r["script_id"], "title": r["title"], "trigger": r["trigger"],
          "status": r["status"], "exit_code": r["exit_code"], "started": iso(r["started"]),
          "seconds": round((r["finished"] or time.time()) - r["started"], 1)}
@@ -1155,10 +1159,10 @@ def edit_env(text: str, set_vars: dict[str, str], unset: list[str]) -> str:
     """Set or remove variables in a script's KEY=value text, keeping its other lines and comments."""
     for key in [*set_vars, *unset]:
         if not ENV_NAME.match(key):
-            raise ValueError(f"{key!r} is not a valid variable name (letters, digits and _, not starting with a digit)")
+            raise ToolError(f"{key!r} is not a valid variable name (letters, digits and _, not starting with a digit)")
     for key, value in set_vars.items():
         if any(c in value for c in "\r\n\0"):
-            raise ValueError(f"the value for {key} contains a line break or null byte, which can't be stored")
+            raise ToolError(f"the value for {key} contains a line break or null byte, which can't be stored")
     out, done = [], set()
     for line in text.replace("\r\n", "\n").split("\n"):
         s = line.strip()
@@ -1174,10 +1178,13 @@ def edit_env(text: str, set_vars: dict[str, str], unset: list[str]) -> str:
             out.append(line)
     out += [f"{k}={env_quote(v)}" for k, v in set_vars.items() if k not in done]
     result = "\n".join(out).strip("\n")
-    parsed = parse_env(result)
+    try:
+        parsed = parse_env(result)
+    except ValueError as e:
+        raise ToolError(str(e)) from None
     for k, v in set_vars.items():
         if parsed.get(k) != v:
-            raise ValueError(f"the value for {k} can't be stored exactly (it may contain a line break)")
+            raise ToolError(f"the value for {k} can't be stored exactly (it may contain a line break)")
     return result
 
 
@@ -1265,13 +1272,13 @@ def store_hook_url(sid: int, url_base: str, target_id: int, var_name: str) -> di
     """Write the script's full webhook URL into an environment variable of another script (or the same one),
     so the secret URL never has to pass through the AI client."""
     if not (url_base and target_id and var_name):
-        raise ValueError("to save the URL, pass url_base, save_url_to_script_id and save_url_as together")
+        raise ToolError("to save the URL, pass url_base, save_url_to_script_id and save_url_as together")
     base = url_base.strip().rstrip("/")
     if not re.match(r"^https?://[^\s/]+(/\S*)?$", base):
-        raise ValueError("url_base must be an address like http://192.168.1.10:8080")
+        raise ToolError("url_base must be an address like http://192.168.1.10:8080")
     token = script_row(sid)["hook_token"]
     if not token:
-        raise ValueError("the script has no webhook")
+        raise ToolError("the script has no webhook")
     target = script_row(target_id)
     env = edit_env(target["env"], {var_name: f"{base}/api/hooks/{token}"}, [])
     db.execute("UPDATE scripts SET env=?, updated=? WHERE id=?", (env, time.time(), target_id))
@@ -1286,7 +1293,7 @@ def hook_info(sid: int) -> dict:
 
 def set_quiet(sid: int, quiet_seconds: int):
     if not 0 <= quiet_seconds <= 3600:
-        raise ValueError("quiet_seconds must be between 0 and 3600")
+        raise ToolError("quiet_seconds must be between 0 and 3600")
     db.execute("UPDATE scripts SET hook_delay=?, updated=? WHERE id=?", (quiet_seconds, time.time(), sid))
     db.commit()
 
@@ -1302,10 +1309,10 @@ async def mcp_create_webhook(script_id: int, quiet_seconds: Optional[int] = None
     mcp_require("write", "Changing webhooks")
     script_row(script_id)
     if quiet_seconds is not None and not 0 <= quiet_seconds <= 3600:
-        raise ValueError("quiet_seconds must be between 0 and 3600")
+        raise ToolError("quiet_seconds must be between 0 and 3600")
     if save_url_as or save_url_to_script_id or url_base:
         if not (url_base and save_url_to_script_id and save_url_as):
-            raise ValueError("to save the URL, pass url_base, save_url_to_script_id and save_url_as together")
+            raise ToolError("to save the URL, pass url_base, save_url_to_script_id and save_url_as together")
         script_row(save_url_to_script_id)
         edit_env("", {save_url_as: ""}, [])  # rejects a bad variable name before anything changes
     await api_call(create_hook(script_id))
@@ -1325,9 +1332,9 @@ async def mcp_update_webhook(script_id: int, quiet_seconds: Optional[int] = None
     create_webhook). The URL itself is never returned."""
     mcp_require("write", "Changing webhooks")
     if not script_row(script_id)["hook_token"]:
-        raise ValueError("the script has no webhook; use create_webhook")
+        raise ToolError("the script has no webhook; use create_webhook")
     if quiet_seconds is not None and not 0 <= quiet_seconds <= 3600:
-        raise ValueError("quiet_seconds must be between 0 and 3600")
+        raise ToolError("quiet_seconds must be between 0 and 3600")
     saved = None
     if url_base or save_url_to_script_id or save_url_as:
         saved = store_hook_url(script_id, url_base, save_url_to_script_id, save_url_as)
@@ -1339,7 +1346,7 @@ async def mcp_update_webhook(script_id: int, quiet_seconds: Optional[int] = None
     return d
 
 
-@mcp_server.tool(name="delete_webhook", annotations=ToolAnnotations(destructiveHint=True))
+@mcp_server.tool(name="delete_webhook", annotations=ToolAnnotations(destructive_hint=True))
 async def mcp_delete_webhook(script_id: int) -> dict[str, Any]:
     """Remove a script's webhook URL. Anything still calling it gets an error. Only when the user asked for it."""
     mcp_require("delete", "Deleting webhooks")
@@ -1348,7 +1355,7 @@ async def mcp_delete_webhook(script_id: int) -> dict[str, Any]:
     return hook_info(script_id)
 
 
-@mcp_server.tool(name="delete_script", annotations=ToolAnnotations(destructiveHint=True))
+@mcp_server.tool(name="delete_script", annotations=ToolAnnotations(destructive_hint=True))
 async def mcp_delete_script(script_id: int) -> dict[str, Any]:
     """Delete a script for good, with its schedule and webhook. Only when the user asked for it."""
     mcp_require("delete", "Deleting scripts")
@@ -1367,9 +1374,9 @@ async def mcp_run_script(script_id: int, wait_seconds: int = 120) -> dict[str, A
         rid = start_script(script_id, "mcp")
     except HTTPException as e:
         if e.status_code == 409:
-            raise ValueError(f"the script is already running as run {RUNNING_SCRIPTS.get(script_id)}; "
-                             "follow it with get_run") from None
-        raise ValueError(e.detail) from None
+            raise ToolError(f"the script is already running as run {RUNNING_SCRIPTS.get(script_id)}; "
+                            "follow it with get_run") from None
+        raise ToolError(e.detail) from None
     await wait_for_run(rid, wait_seconds)
     return run_info(rid, output=True)
 
@@ -1415,7 +1422,7 @@ async def mcp_install_packages(manager: str, packages: list[str]) -> dict[str, A
     tools such as ffmpeg or jq. Waits up to 10 minutes and returns the install output."""
     mcp_require("packages", "Installing packages")
     if manager not in ("pip", "apt"):
-        raise ValueError('manager must be "pip" or "apt"')
+        raise ToolError('manager must be "pip" or "apt"')
     p = Packages(packages=" ".join(packages))
     started = await api_call(pip_install(p) if manager == "pip" else apt_install(p))
     await wait_for_run(started["run_id"], MCP_WAIT_MAX)
