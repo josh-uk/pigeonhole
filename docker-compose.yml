@@ -9,6 +9,12 @@ services:
       - TZ=Europe/London
       - PUID=1000
       - PGID=1000
+      # Optional sign-in with an OpenID Connect provider (see "Signing in" in the README). Off unless set.
+      # - PUBLIC_URL=https://pigeonhole.example.com
+      # - OIDC_ISSUER=https://id.example.com
+      # - OIDC_CLIENT_ID=
+      # - OIDC_CLIENT_SECRET=
+      # - OIDC_ALLOWED_GROUPS=admins
     volumes:
       - ./data:/data
     restart: unless-stopped

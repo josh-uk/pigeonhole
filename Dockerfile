@@ -24,6 +24,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY app ./app
 COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN printf '#!/bin/sh\ncd /srv && exec python -m app.auth "$@"\n' > /usr/local/bin/pigeonhole && chmod 755 /usr/local/bin/pigeonhole
 
 # the commit this image was built from; Settings compares it with the latest published build
 ARG PIGEONHOLE_VERSION=""
