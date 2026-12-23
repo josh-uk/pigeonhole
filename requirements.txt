@@ -2,3 +2,6 @@ fastapi==0.168.4
 uvicorn[standard]==0.58.0
 apscheduler==3.11.4
 mcp==2.4.0
+httpx==0.29.0
+joserfc==1.8.0
+itsdangerous==2.2.0

@@ -29,6 +29,11 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel
 
+from . import auth
+
+if auth.problem():
+    sys.exit(auth.problem())
+
 DATA = Path(os.environ.get("DATA_DIR", "/data"))
 SCRIPTS_DIR = DATA / "scripts"
 RUNS_DIR = DATA / "runs"
@@ -132,7 +137,7 @@ def set_setting(key: str, value: str):
 
 
 def child_env() -> dict:
-    env = dict(os.environ)
+    env = {k: v for k, v in os.environ.items() if k not in auth.PRIVATE_ENV}
     env["PATH"] = f"{VENV_BIN}{os.pathsep}{env.get('PATH', '')}"
     env["VIRTUAL_ENV"] = str(VENV)
     env["PYTHONUNBUFFERED"] = "1"
@@ -463,6 +468,7 @@ def shutil_which(cmd: str) -> bool:
 
 
 app = FastAPI(title="Pigeonhole", lifespan=lifespan)
+app.include_router(auth.router)
 
 
 # ----------------------------------------------------------------- scripts API
@@ -1505,4 +1511,5 @@ async def revalidate_static(request, call_next):
     return response
 
 
+app.add_middleware(auth.RequireSignIn)  # added last, so it runs before everything else
 app.mount("/static", StaticFiles(directory=STATIC), name="static")

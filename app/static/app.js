@@ -1,6 +1,7 @@
 const $ = s => document.querySelector(s);
 const api = async (path, method = 'GET', body) => {
-  const r = await fetch('/api' + path, {method, headers: body ? {'Content-Type': 'application/json'} : {}, body: body ? JSON.stringify(body) : undefined});
+  const r = await fetch('/api' + path, {method, headers: {'X-Pigeonhole': '1', ...(body && {'Content-Type': 'application/json'})}, body: body ? JSON.stringify(body) : undefined});
+  if (r.status === 401) $('#signedOut').style.display = '';
   if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m; } catch {} throw new Error(m); }
   return r.json();
 };
@@ -502,6 +503,12 @@ divider('#gOut', {a: '#v-scripts .cm-wrap', b: '#v-scripts .split', min: [80, 10
 divider('#gHist', {a: '#v-history .tbl', b: '#v-history .console', min: [60, 100]});
 divider('#gPkg', {a: '#v-packages .console', fixed: true, min: [120, 0], max: 2000});
 
+api('/session').then(s => { $('#signOut').style.display = s.sign_in ? '' : 'none'; $('#signOut').title = s.name; }).catch(() => {});
+$('#signOut').onclick = guard(async () => {
+  const r = await fetch('/auth/logout', {method: 'POST', headers: {'X-Pigeonhole': '1'}});
+  if (!r.ok && r.status !== 401) throw new Error('Could not sign out');
+  location.href = '/login';
+});
 api('/settings').then(x => { tz = x.timezone; globalNames = envNames(x.global_env || ''); renderSched(); countEnv(); }).catch(() => {});
 loadScripts().catch(e => toast(e.message, true));
 api('/version').then(v => $('#nav [data-v=settings]').classList.toggle('has-update', v.update)).catch(() => {});

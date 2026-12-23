@@ -29,11 +29,12 @@ Write Python and bash in the browser, run them with live output, and put them on
 - **Full backup.** One button in Settings (or `GET /api/backup` from a backup tool) downloads a zip with everything needed to restore the server: scripts, schedules, webhooks, settings, environment variables, package lists and the files your scripts keep in the data directory. The database is copied with SQLite's backup API, so it is consistent even while scripts are running. Run logs are optional. See [Full backup and restore](#full-backup-and-restore).
 - **Update check.** Settings shows the build you are running, whether a newer image has been published and what changed, with an optional ntfy message per new version. See [Updates](#updates).
 - **Export your scripts.** One button in Settings downloads every script as a `.py` or `.sh` file in a zip, with a manifest of their schedules. Environment variables are left out.
+- **Optional sign-in** through your own OpenID Connect provider (Pocket ID, Authentik, Keycloak and so on), limited to the groups you choose. Off by default. See [Signing in](#signing-in).
 - **Failure alerts** to your [ntfy](https://ntfy.sh) topic when a script fails or times out.
 - **Per-script timeouts** and an overlap guard, so a scheduled script never runs on top of itself.
 
 > [!WARNING]
-> Pigeonhole has **no built-in authentication**, and anyone who can open the UI can run code in the container. Scripts run as an unprivileged user, but that user may use `sudo apt-get` (this is how the Packages page installs system packages), so treat the container as trusted. Only expose it on a trusted network, or put it behind a reverse proxy that handles auth.
+> Pigeonhole has **no login unless you [turn one on](#signing-in)**, and anyone who can open the UI can run code in the container. Scripts run as an unprivileged user, but that user may use `sudo apt-get` (this is how the Packages page installs system packages), so treat the container as trusted. Only expose it on a trusted network, turn on sign-in, or put it behind a reverse proxy that handles auth.
 
 ## Quick start
 
@@ -85,6 +86,31 @@ docker compose up -d --build
 | `MAX_RUNS` | `500`   | How many runs of history (and their logs) to keep.                   |
 | `DATA_DIR` | `/data` | Where everything is stored. Mount this as a volume.                  |
 | `UPDATE_REPO` | `josh-uk/pigeonhole` | GitHub repository (`owner/name`) checked for new versions. Point it at your fork, or set it empty to turn the check off. |
+| `PUBLIC_URL`, `OIDC_*`, `PIGEONHOLE_API_TOKEN` | not set | Optional sign-in. See [Signing in](#signing-in). |
+
+## Signing in
+
+Pigeonhole has no login by default. To add one, use any OpenID Connect provider:
+
+1. In your provider, create a client with the callback URL `https://pigeonhole.example.com/auth/callback` (your own address), and put the people who may use Pigeonhole in a group.
+2. Set these on the container and recreate it:
+
+| Variable | What it is |
+|----------|------------|
+| `PUBLIC_URL` | The address you open Pigeonhole at, such as `https://pigeonhole.example.com`. It must match exactly. |
+| `OIDC_ISSUER` | Your provider's address, such as `https://id.example.com`. |
+| `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET` | From the client you created. |
+| `OIDC_ALLOWED_GROUPS` | Groups that may sign in, separated by commas. Being in any one of them is enough. |
+| `PIGEONHOLE_API_TOKEN` | Optional. A long random value that lets other tools read the API without signing in (see below). |
+
+All of them except the last are needed. If only some `OIDC_` variables are set, Pigeonhole refuses to start rather than run without a login. Remove them all to turn sign-in off.
+
+- **Everyone who signs in can do everything**, including running code. There are no roles.
+- **Sessions last 7 days.** Someone you remove from the group at your provider can't sign in again, but stays signed in until their session ends. To end every session at once, change the client secret.
+- **Webhooks and MCP carry on as before.** They check their own tokens, so callers don't need to sign in.
+- **Other tools that use the API need the token.** Set `PIGEONHOLE_API_TOKEN` and have them send the header `Authorization: Bearer <token>`. It only allows reading (`GET` under `/api/`), but that includes the full backup and every secret in it, so keep it as safe as a password.
+- **If your provider is down**, run `docker exec pigeonhole pigeonhole login-link` for an address that signs you in once, within 5 minutes.
+- **Scripts are trusted.** The client secret and API token are left out of their environment, but scripts run as the same user as the app, so this is not a barrier against a malicious script.
 
 ## How it works
 
@@ -118,14 +144,14 @@ docker compose up -d --build
 
 Left out because they are rebuilt: the virtualenv (`venv/`), the scripts' working directory (`work/`), the copies of scripts written before each run (`scripts/`), `__pycache__` folders and symlinks. The zip is streamed as it is built, so a big data folder doesn't have to fit in memory.
 
-To take backups from a backup tool, have it fetch the zip before each backup, for example in a pre-backup hook:
+To take backups from a backup tool, have it fetch the zip before each backup, for example in a pre-backup hook (with [sign-in](#signing-in) on, add `-H "Authorization: Bearer <PIGEONHOLE_API_TOKEN>"`):
 
 ```bash
 curl -fsS -o /path/to/backups/pigeonhole-backup.zip http://192.168.1.10:8080/api/backup
 ```
 
 > [!IMPORTANT]
-> The zip contains secrets: environment variable values, webhook URLs, the ntfy URL and the MCP token. Store it somewhere private, such as an encrypted backup repository. Like the rest of Pigeonhole's API, the endpoint has no login of its own: anyone who can open the UI can download it, just as they can already read those values in the UI or run a script that reads `/data`.
+> The zip contains secrets: environment variable values, webhook URLs, the ntfy URL and the MCP token. Store it somewhere private, such as an encrypted backup repository. Unless [sign-in](#signing-in) is on, the endpoint has no login, like the rest of Pigeonhole's API: anyone who can open the UI can download it, just as they can already read those values in the UI or run a script that reads `/data`.
 
 ### Restoring
 

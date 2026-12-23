@@ -106,6 +106,7 @@ body.resizing.x,body.resizing.x *{cursor:col-resize!important}
 body.resizing.y,body.resizing.y *{cursor:row-resize!important}
 nav button.has-update::after{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--warn);margin-left:6px;vertical-align:1px}
 .changes{margin:0;padding-left:20px;color:var(--dim);font-size:13px}
+.signedout{flex:none;padding:8px 16px;background:var(--warn);color:#0b1220}.signedout a{color:inherit;font-weight:600}
 #toast{position:fixed;bottom:16px;right:16px;background:var(--panel2);border:1px solid var(--line);padding:10px 14px;border-radius:8px;display:none;max-width:360px}
 </style>
 </head>
@@ -118,7 +119,9 @@ nav button.has-update::after{content:'';display:inline-block;width:7px;height:7p
     <button data-v="packages">Packages</button>
     <button data-v="settings">Settings</button>
   </nav>
+  <button class="btn" id="signOut" style="display:none;margin-left:auto">Sign out</button>
 </header>
+<div class="signedout" id="signedOut" style="display:none">You have been signed out. Copy any unsaved changes, then <a href="/login">sign in again</a>.</div>
 <main>
   <section class="view active" id="v-scripts">
     <div class="side">
